@@ -133,7 +133,7 @@ object Lm {
         return (0 until a.length()).mapNotNull { try { parse(c, a.getString(it)) } catch (e: Exception) { null } }
     }
     fun active(c: Context) = !tampered(c) && list(c).any { status(c, it) == "فعّال" }
-    fun routerOk(c: Context, rid: String) = !tampered(c) && list(c).any { status(c, it) == "فعّال" && (it.rtr == "*" || it.rtr == rid) }
+    fun routerOk(c: Context, rid: String) = !tampered(c) && list(c).any { status(c, it) == "فعّال" && (it.rtr == "*" || it.rtr.equals(rid, true)) }
     fun add(c: Context, key: String): Lic {
         val l = parse(c, key)
         if (l.dev != code(c).replace("-", "")) throw Exception("هذا الكود صادر لجهاز آخر")
@@ -173,9 +173,9 @@ class MainActivity : Activity() {
         val p = (getSystemService(CLIPBOARD_SERVICE) as ClipboardManager).primaryClip
         return if (p != null && p.itemCount > 0) p.getItemAt(0).text?.toString() ?: "" else ""
     }
-    private fun wa(dc: String) {
+    private fun wa(dc: String, rid: String = "") {
         val n = Cfg.CC + Cfg.WA.filter { it.isDigit() }.trimStart('0')
-        val m = "السلام عليكم، أرغب في تفعيل تطبيق ${Cfg.NAME}.\nكود الجهاز: $dc\nأرجو إرسال كود التفعيل وإبلاغي بالرسوم."
+        val m = "السلام عليكم، أرغب في تفعيل تطبيق ${Cfg.NAME}.\nكود الجهاز: $dc${if (rid.isNotEmpty()) "\nمعرّف الراوتر: $rid" else ""}\nأرجو إرسال كود التفعيل وإبلاغي بالرسوم."
         try { startActivity(Intent(Intent.ACTION_VIEW, android.net.Uri.parse("https://wa.me/$n?text=" + URLEncoder.encode(m, "UTF-8")))) }
         catch (e: Exception) { Toast.makeText(this, "تعذّر فتح واتساب", Toast.LENGTH_SHORT).show() }
     }
@@ -232,6 +232,68 @@ class MainActivity : Activity() {
         }
         val more = LinearLayout(this); more.orientation = LinearLayout.VERTICAL; more.visibility = View.GONE; form(more)
         root.addView(btn("إضافة ترخيص لراوتر آخر", green) { more.visibility = View.VISIBLE }); root.addView(more)
-        val n = card(); n.addView(tv("المراحل القادمة: الاتصال بالراوتر، توليد الكروت، الطباعة.", 13f)); root.addView(n)
+        routerSection(root)
+    }
+
+    private fun friendly(e: Exception): String {
+        val m = (e.message ?: "").lowercase()
+        return when {
+            "invalid user" in m || "cannot log in" in m -> "اسم المستخدم أو كلمة المرور غير صحيحة"
+            e is java.net.ConnectException && "refused" in m -> "خدمة API غير مفعّلة في الراوتر (المنفذ 8728)"
+            e is java.net.SocketTimeoutException || e is java.net.ConnectException || e is java.net.NoRouteToHostException || e is java.net.UnknownHostException ->
+                "تعذّر الوصول للراوتر. تأكد أن الجوال متصل بواي فاي الراوتر ومن صحة العنوان"
+            else -> "تعذّر الاتصال: " + (e.message ?: "")
+        }
+    }
+
+    private fun showRouter(res: LinearLayout, info: Info) {
+        res.removeAllViews()
+        val ok = Lm.routerOk(this, info.rid)
+        val k = card()
+        k.addView(tv(if (ok) "تم الاتصال والراوتر مرخّص ✓" else "تم الاتصال، لكن الراوتر غير مرخّص", 15f, true, if (ok) green else Color.RED))
+        k.addView(tv("الاسم: ${info.identity}\nإصدار RouterOS: ${info.version} (v${info.major})\nالموديل: ${info.board}\nمعرّف الراوتر: ${info.rid}", 13f))
+        if (!ok) {
+            k.addView(btn("نسخ معرّف الراوتر", green) { copy(info.rid) })
+            k.addView(btn("طلب ترخيص عبر واتساب", Color.parseColor("#25D366")) { wa(Lm.code(this), info.rid) })
+        } else k.addView(tv("جاهز للمرحلة التالية: إعداد الهوتسبوت وتوليد الكروت.", 13f))
+        res.addView(k)
+    }
+
+    private fun routerSection(root: LinearLayout) {
+        val c = card(); c.addView(tv("الاتصال بالراوتر", 16f, true, green))
+        val saved = (Store.get(this, "cred") ?: "").split("\n")
+        val ip = EditText(this); ip.hint = "عنوان الراوتر (يُكتشف تلقائياً)"; ip.textDirection = View.TEXT_DIRECTION_LTR
+        val user = EditText(this); user.hint = "اسم المستخدم"; user.textDirection = View.TEXT_DIRECTION_LTR
+        val pass = EditText(this); pass.hint = "كلمة المرور"; pass.textDirection = View.TEXT_DIRECTION_LTR
+        pass.inputType = android.text.InputType.TYPE_CLASS_TEXT or android.text.InputType.TYPE_TEXT_VARIATION_PASSWORD
+        if (saved.size >= 3) { ip.setText(saved[0]); user.setText(saved[1]); pass.setText(saved[2]) } else user.setText("admin")
+        val out = tv("", 13f, true, Color.parseColor("#8a5a00"))
+        val res = LinearLayout(this); res.orientation = LinearLayout.VERTICAL
+        c.addView(btn("اكتشاف الراوتر تلقائياً", Color.parseColor("#6b7d73")) {
+            out.text = "جارٍ البحث عن الراوتر..."
+            Thread {
+                val f = Disc.find(this)
+                runOnUiThread {
+                    if (f.isEmpty()) out.text = "لم يتم العثور على راوتر مايكروتك. تأكد أن الجوال متصل بواي فاي الراوتر، أو أدخل العنوان يدوياً."
+                    else { ip.setText(f[0].ip); out.text = "تم العثور على: " + f.joinToString("، ") { it.ip + (if (it.name.isNotEmpty()) " (" + it.name + ")" else "") } }
+                }
+            }.start()
+        })
+        c.addView(ip); c.addView(user); c.addView(pass)
+        c.addView(btn("اتصال", green) {
+            val h = ip.text.toString().trim(); val u = user.text.toString().trim(); val p = pass.text.toString()
+            if (h.isEmpty() || u.isEmpty()) out.text = "أدخل عنوان الراوتر واسم المستخدم"
+            else {
+                out.text = "جارٍ الاتصال..."
+                Thread {
+                    try {
+                        val info = Ros.connect(h, u, p)
+                        Store.put(this, "cred", h + "\n" + u + "\n" + p)
+                        runOnUiThread { out.text = ""; showRouter(res, info) }
+                    } catch (e: Exception) { runOnUiThread { res.removeAllViews(); out.text = friendly(e) } }
+                }.start()
+            }
+        })
+        c.addView(out); root.addView(c); root.addView(res)
     }
 }
